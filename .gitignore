@@ -18,3 +18,6 @@ Thumbs.db
 .vscode/
 .idea/
 uishots/
+
+# 发布产物目录（安装包/便携版/自动更新元数据）
+release-v*/

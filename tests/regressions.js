@@ -528,6 +528,68 @@ test('D15: a legacy partial recovery migrates without replaying successful chann
   assert.equal(p.alertRuntime.inAlarm, false); assert.equal(alerts.evaluate(cfg, p, null, { deliveryOnly: true }).alerts.length, 0);
 });
 
+test('detector: upstream bulk-probe guard on model list is not reported as API key failure', async () => {
+  const block = '该ip已被封禁，原因：bulk probe guard: ip 127.0.0.1 requested 5 distinct models in 60s';
+  const srv = await server((req, res) => {
+    req.resume(); req.on('end', () => { res.writeHead(403, { 'Content-Type': 'text/plain' }); res.end(block); });
+  });
+  try {
+    const r = await detect({ id: 118, name: 'guard-list', url: srv.url, apiKey: 'KEY_FAKE' }, { retries: 0, probeJitterMs: 0 });
+    assert.equal(r.status, 'down');
+    assert.match(r.error, /上游防护拦截/);
+    assert.match(r.error, /bulk probe guard/);
+    assert.doesNotMatch(r.error, /请检查 API Key/);
+  } finally { srv.close(); }
+});
+
+test('detector: upstream bulk-probe guard during model probes is degraded, not authfail', async () => {
+  const block = '该ip已被封禁，原因：bulk probe guard: ip 127.0.0.1 requested 5 distinct models in 60s';
+  const srv = await server((req, res) => {
+    req.resume(); req.on('end', () => {
+      if (req.url.endsWith('/v1/models')) { res.end('{"data":[{"id":"m1"}]}'); return; }
+      res.writeHead(403, { 'Content-Type': 'text/plain' }); res.end(block);
+    });
+  });
+  try {
+    const r = await detect({ id: 119, name: 'guard-probe', url: srv.url, apiKey: 'KEY_FAKE' }, { retries: 0, probeJitterMs: 0 });
+    assert.equal(r.status, 'degraded');
+    assert.match(r.error, /批量探测触发风控/);
+    assert.match(r.modelDetails[0].note, /上游防护拦截/);
+    assert.match(r.modelDetails[0].note, /bulk probe guard/);
+  } finally { srv.close(); }
+});
+
+test('detector: upstream detail masks echoed credentials before state, history and alerts', async () => {
+  const srv = await server((req, res) => {
+    req.resume(); req.on('end', () => {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end('{"error":{"message":"Incorrect API key provided: sk-proj-abc123DEF456ghi789 with Bearer eyJhbGciOiJIUzI1NiJ9.abcdef"}}');
+    });
+  });
+  try {
+    const r = await detect({ id: 121, name: 'echoed-key', url: srv.url, apiKey: 'KEY_FAKE' }, { retries: 0, probeJitterMs: 0 });
+    assert.equal(r.status, 'authfail');
+    assert.match(r.error, /sk-\*\*\*/);
+    assert.doesNotMatch(r.error, /abc123DEF456ghi789/);
+    assert.doesNotMatch(r.error, /eyJhbGciOiJIUzI1NiJ9/);
+    assert.doesNotMatch(JSON.stringify(r), /abc123DEF456ghi789/);
+  } finally { srv.close(); }
+});
+
+test('detector: real 403 auth errors keep authfail and expose upstream detail', async () => {
+  const srv = await server((req, res) => {
+    req.resume(); req.on('end', () => {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end('{"error":{"message":"invalid api key"}}');
+    });
+  });
+  try {
+    const r = await detect({ id: 120, name: 'real-auth', url: srv.url, apiKey: 'KEY_FAKE' }, { retries: 0, probeJitterMs: 0 });
+    assert.equal(r.status, 'authfail');
+    assert.match(r.error, /invalid api key/);
+  } finally { srv.close(); }
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of cases) { try { await fn(); console.log('PASS', name); } catch (err) { failed++; console.error('FAIL', name, err); } }

@@ -738,8 +738,16 @@ $('#fKeyEye').addEventListener('click', async () => {
     $('#fKeyEye').innerHTML = icon('eye');
   }
 });
-// 用户一旦手动编辑，回显内容视为已作主，收起时不再清空
-$('#fKey').addEventListener('input', () => { providerKeyRevision++; delete $('#fKey').dataset.revealed; });
+// 用户一旦手动编辑，回显内容视为已作主，收起时不再清空；
+// 若是在「清除已保存」状态下输入新值，输入行为本身表示替换而不是继续清除。
+$('#fKey').addEventListener('input', () => {
+  providerKeyRevision++; delete $('#fKey').dataset.revealed;
+  if (pmClearState.apiKey && $('#fKey').value.trim()) {
+    pmClearState.apiKey = false;
+    armClear($('#fKeyClear'), false);
+    $('#fKey').placeholder = $('#fKey').dataset.keepPh || 'sk-...';
+  }
+});
 $('#fKeyCopy').addEventListener('click', async () => {
   const v = $('#fKey').value;
   if (v) { await navigator.clipboard.writeText(v); toast(tx('已复制')); return; }
@@ -772,6 +780,18 @@ $('#fProxyClear').addEventListener('click', () => {
   pmClearState.proxyUrl = !pmClearState.proxyUrl;
   if (pmClearState.proxyUrl) $('#fProxyUrl').value = '';
   armClear($('#fProxyClear'), pmClearState.proxyUrl);
+});
+$('#fCustomHeaders').addEventListener('input', () => {
+  if (pmClearState.customHeaders && $('#fCustomHeaders').value.trim()) {
+    pmClearState.customHeaders = false;
+    armClear($('#fHeadersClear'), false);
+  }
+});
+$('#fProxyUrl').addEventListener('input', () => {
+  if (pmClearState.proxyUrl && $('#fProxyUrl').value.trim()) {
+    pmClearState.proxyUrl = false;
+    armClear($('#fProxyClear'), false);
+  }
 });
 
 function openProviderModal(id = null) {

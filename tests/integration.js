@@ -92,10 +92,19 @@ async function closeModal() { await js('document.querySelectorAll(\'.modal-mask.
       const preserved = collectProviderForm();
       const hint = document.querySelector('#fKey').placeholder;
       document.querySelector('#fKeyClear').click();
-      return { preserved, hint, cleared: collectProviderForm() };
+      const cleared = collectProviderForm();
+      const keyInput = document.querySelector('#fKey');
+      keyInput.value = 'REPLACEMENT_KEY'; keyInput.dispatchEvent(new Event('input'));
+      const retyped = collectProviderForm();
+      document.querySelector('#fHeadersClear').click();
+      const clearedHeaders = collectProviderForm();
+      const headersInput = document.querySelector('#fCustomHeaders');
+      headersInput.value = '{"X-Replacement":"1"}'; headersInput.dispatchEvent(new Event('input'));
+      return { preserved, hint, cleared, retyped, clearedHeaders, retypedHeaders: collectProviderForm() };
     })()`);
     assert.equal(data.preserved.apiKey, undefined); assert.equal(data.preserved.customHeaders, undefined); assert.equal(data.preserved.proxyUrl, undefined);
-    assert.match(data.hint, /已保存/); assert.equal(data.cleared.apiKey, '');
+    assert.match(data.hint, /已保存/); assert.equal(data.cleared.apiKey, ''); assert.equal(data.retyped.apiKey, 'REPLACEMENT_KEY');
+    assert.equal(data.clearedHeaders.customHeaders, ''); assert.equal(data.retypedHeaders.customHeaders, '{"X-Replacement":"1"}');
     await closeModal();
   });
   await check('one-click clone: unique paused copy without credentials or runtime state', async () => {

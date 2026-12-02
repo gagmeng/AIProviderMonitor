@@ -4,7 +4,7 @@ const logger = require('./logger');
 const { headersForRedirect } = require('./httpguard');
 const { requestRaw } = require('./httpRequest');
 const { endpoint } = require('./providerTemplates');
-const { redactValue } = require('./redact');
+const { redactValue, MASK } = require('./redact');
 
 const DEFAULT_REQUEST_TIMEOUT = 20000;
 const DEFAULT_PROBE_TIMEOUT = 15000;
@@ -50,6 +50,34 @@ function resolveProxy(provider, globalCfg) {
   return '';
 }
 
+/** 上游常在错误消息里回显请求凭据（sk- 前缀、Bearer Token、AK）；这些文本会进入界面、历史和告警。 */
+function maskCredentialText(value) {
+  return String(value ?? '')
+    .replace(/\b(sk|rk|pk)-[A-Za-z0-9_-]{8,}/g, (_, prefix) => `${prefix}-${MASK}`)
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, (_, scheme) => `${scheme} ${MASK}`)
+    .replace(/\b(AK|AS|AKIA)[A-Za-z0-9]{12,}/g, (_, prefix) => `${prefix}${MASK}`);
+}
+
+function responseErrorDetail(body, maxLen = 180) {
+  const raw = String(body || '').trim();
+  if (!raw) return '';
+  let detail = '';
+  try {
+    const parsed = JSON.parse(raw);
+    detail = parsed?.error?.message || parsed?.message || parsed?.error || '';
+  } catch (e) { /* plain text/html body */ }
+  if (!detail) detail = raw;
+  if (typeof detail !== 'string') detail = JSON.stringify(detail);
+  detail = maskCredentialText(detail).replace(/\s+/g, ' ').trim();
+  return detail.length > maxLen ? `${detail.slice(0, maxLen - 1)}…` : detail;
+}
+
+/** 上游 WAF/防批量探测封禁不是鉴权失败；不能把这类 403 误报成 API Key 问题。 */
+function isUpstreamAccessBlock(err) {
+  const text = [err && err.message, err && err.responseBody, err && err.apiError && JSON.stringify(err.apiError)].filter(Boolean).join(' ');
+  return /bulk probe guard|distinct models in \d+\s*s|ip已被封禁|ip\b.{0,100}(?:封禁|banned|blocked)/i.test(text);
+}
+
 async function fetchJSON(targetUrl, { method = 'GET', headers = {}, body = null, timeout = DEFAULT_REQUEST_TIMEOUT,
   proxy = '', insecureSkipVerify = false, signal, deadlineAt = Date.now() + timeout, _redirects = 0 } = {}) {
   const res = await requestRaw(targetUrl, { method, headers, body, timeout, deadlineAt, signal,
@@ -63,7 +91,8 @@ async function fetchJSON(targetUrl, { method = 'GET', headers = {}, body = null,
   if (res.statusCode >= 200 && res.statusCode < 300) {
     try { return JSON.parse(res.body); } catch (e) { throw new Error(`响应不是有效 JSON (HTTP ${res.statusCode})`); }
   }
-  const err = new Error(`HTTP ${res.statusCode}`);
+  const detail = responseErrorDetail(res.body);
+  const err = new Error(`HTTP ${res.statusCode}${detail ? `: ${detail}` : ''}`);
   err.statusCode = res.statusCode;
   err.responseBody = res.body.slice(0, 2000);
   try { err.apiError = JSON.parse(res.body).error; } catch (e) { /* optional */ }
@@ -381,6 +410,13 @@ async function detect(provider, opts = {}) {
     }
   } catch (e) {
     stampDur();
+    // 上游 WAF/防批量探测封禁不是密钥错误；继续反复重试只会延长封禁。
+    if (isUpstreamAccessBlock(e)) {
+      result.status = 'down';
+      result.error = `访问被上游防护拦截: ${e.message}`;
+      logger.error(`${tag} 上游防护拦截（${e.message}）→ 状态 down；请降低单轮探测数/探测频率，或等待解封`);
+      return redactValue(result);
+    }
     // 401/403：密钥问题而非服务不可达，独立为鉴权失败
     if (/^HTTP 40[13]\b/.test(String(e.message || e))) {
       result.status = 'authfail';
@@ -442,7 +478,7 @@ async function detect(provider, opts = {}) {
     const configured = Array.isArray(provider.capabilityModes) ? provider.capabilityModes : [];
     const modes = configured.length ? configured : [probeMode];
     const capabilities = {}, failures = [];
-    let code = 200;
+    let code = 200, upstreamBlock = false;
     const failedCodes = [];
     for (const mode of modes) {
       if (opts.signal && opts.signal.aborted) throw new Error('检测已取消');
@@ -454,12 +490,15 @@ async function detect(provider, opts = {}) {
         capabilities[mode] = true;
       } catch (e) {
         code = Number(e.statusCode) || 0;
+        const blockedHere = isUpstreamAccessBlock(e);
+        upstreamBlock = upstreamBlock || blockedHere;
         // Reachability compatibility is opt-in and must never bypass a response assertion.
         const routed = provider.probePolicy === 'reachable' && (!provider.assertType || provider.assertType === 'none')
           && [400, 413, 422].includes(code) && !/quota|credit|balance|billing|余额|额度/i.test(JSON.stringify(e.apiError || e.responseBody || ''));
         capabilities[mode] = routed;
         if (!routed) {
-          const reason = code === 404 ? '模型不存在（HTTP 404）' : [401, 403].includes(code) ? `鉴权失败或无权限（HTTP ${code}）`
+          const reason = blockedHere ? `上游防护拦截（${e.message}）`
+            : code === 404 ? '模型不存在（HTTP 404）' : [401, 403].includes(code) ? `鉴权失败或无权限（${e.message}）`
             : code === 429 ? '请求速率受限（HTTP 429）' : e.apiError?.message ? `HTTP ${code}: ${String(e.apiError.message).slice(0, 160)}` : e.message;
           failures.push(`${mode}: ${reason}`); failedCodes.push(code);
         }
@@ -467,7 +506,7 @@ async function detect(provider, opts = {}) {
     }
     const ok = !failures.length;
     logger[ok ? 'info' : 'warn'](`${tag} 探测 [${id}] → ${ok ? '可用' : '不可用'}（${Date.now() - ts} ms）`);
-    return { id, ok, note: failures.join('；'), code: failedCodes.length && failedCodes.every((n) => [401, 403].includes(n)) ? 401 : failedCodes[0] || code, latencyMs: Date.now() - ts, capabilities };
+    return { id, ok, note: failures.join('；'), code: failedCodes.length && failedCodes.every((n) => [401, 403].includes(n)) ? 401 : failedCodes[0] || code, latencyMs: Date.now() - ts, capabilities, upstreamBlock };
   };
 
   const settled = await mapPool(probe, probeConcurrency, (id) => probeOne(id), probeJitterMs);
@@ -501,12 +540,17 @@ async function detect(provider, opts = {}) {
   }
 
   if (result.modelsAvailable.length > 0) result.status = 'up';
-  else if (probe.length > 0 && settled.every((s) => s.code === 401 || s.code === 403)) {
-    // 列表可拉但全部探测 401/403：Key 无探测权限 → 鉴权失败
+  else if (probe.length > 0 && settled.every((s) => (s.code === 401 || s.code === 403) && !s.upstreamBlock)) {
+    // 列表可拉但全部探测 401/403：Key 无探测权限 → 鉴权失败；上游防批量探测封禁不算。
     result.status = 'authfail';
     result.error = '鉴权失败：API Key 无效或无权限（全部探测返回 401/403）';
   }
-  else result.status = 'degraded';
+  else {
+    result.status = 'degraded';
+    if (settled.some((s) => s.upstreamBlock)) {
+      result.error = '上游防护拦截：批量探测触发风控，请降低单轮探测数/探测频率或等待解封';
+    }
+  }
 
   // --- 汇总 ---
   const failSummary = result.modelsUnavailable.length > 0
@@ -523,4 +567,4 @@ async function detect(provider, opts = {}) {
   return redactValue(result);
 }
 
-module.exports = { detect, fetchJSON, fetchWithRetry, extractModelIds, extractContent, isRetryable, buildProbeRequest, resolveProxy, mapPool, providerHeaders, assertProbeResponse, validateProbeResponse, valueAtPath, filterIgnoredModels, extractSSEDelta, measureOpenAIStream };
+module.exports = { detect, fetchJSON, fetchWithRetry, extractModelIds, extractContent, isRetryable, buildProbeRequest, resolveProxy, mapPool, providerHeaders, assertProbeResponse, validateProbeResponse, valueAtPath, filterIgnoredModels, extractSSEDelta, measureOpenAIStream, responseErrorDetail, isUpstreamAccessBlock };
