@@ -23,9 +23,12 @@ v1.6.2 修复检测错误判定的两处边界：上游风控封禁被误报为 
 | 单元逻辑 | `npm run test:unit` | 31 通过 / 0 失败 |
 | 缺陷回归 | `npm run test:regression` | 39 通过 / 0 失败（新增 4 项本轮缺陷场景） |
 | 真实主进程集成 | `npm run test:integration` | 22 项通过（含清除后重输密钥与请求头） |
-| 规范检查 | `npm run lint` / `git diff --check` | 通过 |
+| UI 布局与交互 | `npm run ui-check` | 七页、多宽度、浅深色、中英文与表单检查通过 |
+| 应用/渲染自检 | `npm run app-test` / `npm run renderer-test` | 通过，无运行错误或 CSP 拦截 |
+| 规范与翻译 | `npm run lint` / `npm run i18n-check` / `git diff --check` | 通过；237 个扫描翻译键无缺失 |
+| 包内容与启动 | `npm run test:package -- dist-v1.6.2` | 通过；37 份源码/资源一致，解包版与 Portable 的启动、IPC、主要功能与正常退出验证 |
 
-测试使用临时数据目录与本地 HTTP fixture，凭据均为虚构值。
+测试使用临时数据目录、本地 HTTP fixture 与隐藏窗口，凭据均为虚构值。
 
 ## 下载
 
@@ -36,6 +39,8 @@ v1.6.2 修复检测错误判定的两处边界：上游风控封禁被误报为 
 
 安装包未配置代码签名证书。
 
+构建完成时间：2026-12-02 11:28（UTC+8）。安装版 126,322,924 字节，Portable 112,897,495 字节；`latest.yml` 的版本、安装包大小和 SHA-512 与文件匹配。
+
 ## 升级说明
 
 - 从 v1.6.1 退出托盘程序后覆盖安装；配置、历史和告警状态可继续使用，无需手动迁移。
@@ -45,8 +50,8 @@ v1.6.2 修复检测错误判定的两处边界：上游风控封禁被误报为 
 ## SHA-256
 
 ```text
-BUILD_SHA256_PLACEHOLDER  AIProviderMonitor-1.6.2.exe
-BUILD_SHA256_PLACEHOLDER  AIProviderMonitor-Portable-1.6.2.exe
+f64d0f4faab95ef7c35b47ef3ae04ae24e7d01fa1569626069bd7b95e1baeff5  AIProviderMonitor-1.6.2.exe
+6959d06f676b2fa9c4c3680245f9b4266f0975668128c8d5b882f2f95030b0fb  AIProviderMonitor-Portable-1.6.2.exe
 ```
 
 **完整变更**：[v1.6.1...v1.6.2](https://github.com/gagmeng/AIProviderMonitor/compare/v1.6.1...v1.6.2)
